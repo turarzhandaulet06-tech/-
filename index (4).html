@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="kk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cержан Көкшетау карта</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; }
+    header {
+      background: #0078A8;
+      color: white;
+      padding: 10px 20px;
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap;
+    }
+    #map { height: 88vh; width: 100%; }
+    .lang-select, .search-box { display: flex; align-items: center; gap: 10px; margin-top: 5px; }
+    input, button, select {
+      padding: 5px 10px; font-size: 14px;
+    }
+    button { background: #005f7a; color: white; border: none; cursor: pointer; }
+    button:hover { background: #004e63; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h2 id="title">Көкшетау ғимараттары</h2>
+    </div>
+    <div class="lang-select">
+      <label id="langLabel">Тілді таңдаңыз:</label>
+      <select id="language">
+        <option value="kk">Қазақша</option>
+        <option value="ru">Русский</option>
+        <option value="en">English</option>
+      </select>
+    </div>
+    <div class="search-box">
+      <input id="searchInput" type="text" placeholder="Іздеу (мысалы: кафе, мектеп...)" />
+      <button id="searchBtn">🔍</button>
+    </div>
+  </header>
+
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <script>
+    // === КӨКШЕТАУНЫҢ КООРДИНАТЫ ===
+    const map = L.map('map').setView([53.2833, 69.3833], 14);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19
+    }).addTo(map);
+
+    // === КӨПТІЛДІ АТАУЛАР ===
+    const translations = {
+      kk: {
+        title: "Көкшетау ғимараттары",
+        label: "Тілді таңдаңыз:",
+        placeholder: "Іздеу (мысалы: кафе, мектеп...)",
+        notFound: "Көкшетауда ондай нысан табылмады 😕"
+      },
+      ru: {
+        title: "Здания Кокшетау",
+        label: "Выберите язык:",
+        placeholder: "Поиск (например: кафе, школа...)",
+        notFound: "В Кокшетау ничего не найдено 😕"
+      },
+      en: {
+        title: "Buildings of Kokchetau",
+        label: "Select language:",
+        placeholder: "Search (e.g., cafe, school...)",
+        notFound: "No results found in Kokchetau 😕"
+      }
+    };
+
+    let currentLang = "kk";
+    document.getElementById("language").addEventListener("change", (e) => {
+      currentLang = e.target.value;
+      document.getElementById("title").textContent = translations[currentLang].title;
+      document.getElementById("langLabel").textContent = translations[currentLang].label;
+      document.getElementById("searchInput").placeholder = translations[currentLang].placeholder;
+    });
+
+    // === КӨКШЕТАУ ШЕГІ ===
+    const bounds = [53.25, 69.32, 53.31, 69.45];
+
+    // === Барлық ғимараттарды алу ===
+    const overpassAllBuildings = `
+      [out:json][timeout:25];
+      (
+        way["building"](${bounds[0]},${bounds[1]},${bounds[2]},${bounds[3]});
+      );
+      out body;
+      >;
+      out skel qt;
+    `;
+
+    let buildingLayer = null;
+
+    fetch("https://overpass-api.de/api/interpreter", {
+      method: "POST",
+      body: overpassAllBuildings
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        const geojson = osmtogeojson(data);
+        buildingLayer = L.geoJSON(geojson, {
+          style: {
+            color: "#0078A8",
+            weight: 1,
+            fillColor: "#00aaff",
+            fillOpacity: 0.4,
+          },
+          onEachFeature: (feature, layer) => {
+            const tags = feature.properties.tags || {};
+            let info = "";
+            if (tags.name) info += `<b>${tags.name}</b><br>`;
+            if (tags.building) info += `Түрі: ${tags.building}<br>`;
+            if (tags["addr:street"]) info += `Көше: ${tags["addr:street"]}<br>`;
+            if (tags["addr:housenumber"]) info += `Үй: ${tags["addr:housenumber"]}<br>`;
+            if (!info) info = "Мәлімет жоқ";
+            layer.bindPopup(info);
+          },
+        }).addTo(map);
+      })
+      .catch((err) => {
+        alert("Деректерді жүктеу кезінде қате кетті 😕");
+        console.error(err);
+      });
+
+    // === Ғимараттарды GeoJSON форматына түрлендіру функциясы ===
+    function osmtogeojson(json) {
+      const nodes = {};
+      json.elements.forEach((el) => {
+        if (el.type === "node") nodes[el.id] = [el.lon, el.lat];
+      });
+
+      const features = json.elements
+        .filter((el) => el.type === "way")
+        .map((el) => ({
+          type: "Feature",
+          properties: { id: el.id, tags: el.tags },
+          geometry: {
+            type: "Polygon",
+            coordinates: [el.nodes.map((n) => nodes[n]).filter(Boolean)],
+          },
+        }));
+
+      return { type: "FeatureCollection", features };
+    }
+
+    // === ІЗДЕУ ФУНКЦИЯСЫ (тек Көкшетау ішінде) ===
+    async function searchInKokchetau(query) {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
+        query + ", Kokshetau, Kazakhstan"
+      )}&bounded=1&viewbox=${bounds[1]},${bounds[2]},${bounds[3]},${bounds[0]}`;
+      const response = await fetch(url);
+      const results = await response.json();
+
+      if (results.length === 0) {
+        alert(translations[currentLang].notFound);
+        return;
+      }
+
+      results.forEach((r) => {
+        const marker = L.marker([r.lat, r.lon])
+          .addTo(map)
+          .bindPopup(`<b>${r.display_name}</b>`)
+          .openPopup();
+      });
+
+      const first = results[0];
+      map.setView([first.lat, first.lon], 16);
+    }
+
+    document.getElementById("searchBtn").addEventListener("click", () => {
+      const query = document.getElementById("searchInput").value.trim();
+      if (query.length > 0) searchInKokchetau(query);
+    });
+  </script>
+</body>
+</html>
